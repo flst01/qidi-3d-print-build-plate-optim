@@ -1,0 +1,29 @@
+name: Publish standalone ZIP
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package tracked sources
+        run: |
+          git archive --format=zip -o stlpack.zip HEAD stlpack LICENSE
+          unzip -t stlpack.zip
+      - name: Publish tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" stlpack.zip --verify-tag \
+            --title "STL to QIDI Studio $GITHUB_REF_NAME" \
+            --notes "Download stlpack.zip and follow stlpack/README.md. Print initiation is always manual."
