@@ -1,6 +1,7 @@
 """Write a positioned 3MF and ask the local QIDI Studio CLI to slice and save it."""
 import json
 import math
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as xml
@@ -17,9 +18,11 @@ CONTENT = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content
 RELS = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Target="/3D/3dmodel.model" Id="rel0" '
         'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
-SETTINGS = {"layer_height", "initial_layer_print_height", "wall_loops", "line_width",
-            "top_shell_layers", "bottom_shell_layers", "sparse_infill_density",
-            "sparse_infill_pattern", "enable_support", "support_type", "support_threshold_angle",
+SETTINGS = {"layer_height", "initial_layer_print_height", "wall_loops", "wall_sequence",
+            "line_width", "top_shell_layers", "bottom_shell_layers", "sparse_infill_density",
+            "skin_infill_density", "skeleton_infill_density", "sparse_infill_pattern",
+            "internal_solid_infill_pattern", "enable_support",
+            "support_type", "support_threshold_angle", "support_style", "print_sequence",
             "support_on_build_plate_only", "brim_type", "brim_width", "brim_object_gap"}
 
 
@@ -96,7 +99,15 @@ def profiles(root, job, plates):
             raise ValueError(f"{data['name']} is incompatible with {machine['name']}")
     machine["printer_settings_id"] = machine["name"]
     filament["filament_settings_id"] = [filament["name"]]
-    process.update(job["settings"], print_settings_id=process["name"], print_sequence="by layer")
+    sequence = job["settings"].get("print_sequence", "by layer")
+    if sequence not in {"by layer", "by object"}:
+        raise ValueError(f"Unsupported print sequence {sequence!r}; choose by layer or by object")
+    process.update(job["settings"], print_settings_id=process["name"])
+    process["print_sequence"] = sequence
+    for data in (machine, process):
+        if "machine_start_gcode" in data:
+            data["machine_start_gcode"] = normalize_layer_comment(
+                data["machine_start_gcode"], job["settings"]["layer_height"])
     areas = machine.get("bed_exclude_area", [])
     if areas and all("," not in item for item in areas):
         areas = [",".join(areas)]
@@ -124,6 +135,51 @@ def brim_extent(settings):
     return width + gap
 
 
+def normalize_layer_comment(text, layer_height):
+    """Keep the informational layer-height comment consistent with the process."""
+    if not isinstance(text, str):
+        return text
+    return re.sub(r"; LAYER_HEIGHT: [0-9.]+", f"; LAYER_HEIGHT: {layer_height}", text)
+
+
+def finalize_settings(path, job):
+    """Make QIDI's saved project and per-object metadata agree with the job.
+
+    The CLI writes the requested values into project_settings.config, but leaves
+    different_settings_to_system empty and gives plate objects the stock profile
+    layer height. QIDI can therefore fall back to the stock preset in its GUI.
+    Rewrite those metadata fields after slicing, before verification/export.
+    """
+    with ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    project_name = "Metadata/project_settings.config"
+    project = json.loads(files[project_name])
+    settings = job["settings"]
+    for key, value in settings.items():
+        project[key] = value
+    overrides = sorted(settings)
+    project["different_settings_to_system"] = [";".join(overrides), "", ""]
+    if "machine_start_gcode" in project:
+        project["machine_start_gcode"] = normalize_layer_comment(
+            project["machine_start_gcode"], settings["layer_height"])
+    files[project_name] = json.dumps(project, indent=2).encode()
+
+    layer_height = float(settings["layer_height"])
+    for name in list(files):
+        if not re.fullmatch(r"Metadata/plate_\d+\.json", name):
+            continue
+        plate = json.loads(files[name])
+        for obj in plate.get("bbox_objects", []):
+            obj["layer_height"] = layer_height
+        if "layer_height" in plate:
+            plate["layer_height"] = layer_height
+        files[name] = json.dumps(plate, separators=(",", ":")).encode()
+    with ZipFile(path, "w", ZIP_DEFLATED, compresslevel=3) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return path
+
+
 def verify(directory, job, plates):
     result = json.loads((directory / "result.json").read_text())
     sliced = result.get("sliced_plates", [])
@@ -133,18 +189,31 @@ def verify(directory, job, plates):
     with ZipFile(project) as archive:
         saved = json.loads(archive.read("Metadata/project_settings.config"))
         expected = dict(job["settings"], printer_settings_id=job["machine"],
-                        print_settings_id=job["process"], filament_settings_id=[job["filament"]],
-                        print_sequence="by layer")
+                        print_settings_id=job["process"], filament_settings_id=[job["filament"]])
+        expected.setdefault("print_sequence", "by layer")
         for key, value in expected.items():
             actual = saved.get(key)
             if actual != value and not numeric_match(actual, value):
                 raise ValueError(f"QIDI saved {key}={actual!r}, requested {value!r}")
+        if "different_settings_to_system" in saved:
+            actual_overrides = set(saved["different_settings_to_system"][0].split(";"))
+            missing = set(job["settings"]) - actual_overrides
+            if missing:
+                raise ValueError(f"QIDI override metadata is missing: {sorted(missing)}")
         for i, plate in enumerate(plates):
             info = sliced[i]
             objects = info.get("objects", [])
             if (not archive.getinfo(f"Metadata/plate_{i+1}.gcode").file_size
                     or info["id"] != i+1 or len(objects) != len(plate)):
                 raise ValueError(f"Missing objects or slice on plate {i+1}")
+            plate_json_name = f"Metadata/plate_{i+1}.json"
+            if plate_json_name in archive.namelist():
+                plate_data = json.loads(archive.read(plate_json_name))
+                for obj in plate_data.get("bbox_objects", []):
+                    if not numeric_match(obj.get("layer_height"), job["settings"]["layer_height"]):
+                        raise ValueError(
+                            f"QIDI plate metadata has layer_height={obj.get('layer_height')!r}, "
+                            f"requested {job['settings']['layer_height']!r}")
             dx, dy = origin(i, len(plates), job["bed"])
             remaining = {p.part.name: p for p in plate}
             for obj in objects:
@@ -187,6 +256,7 @@ def slice_project(executable, directory, job, plates, presets):
         errors = {line.split("[error]", 1)[1].strip() for line in stream if "[error]" in line}
     for message in sorted(errors)[:5]:
         print("QIDI log:", message)
+    finalize_settings(directory / "project.3mf", job)
     return verify(directory, job, plates)
 
 

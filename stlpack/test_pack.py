@@ -92,6 +92,35 @@ class Packing(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_stl(self.path)
 
+    def test_finalize_settings_repairs_qidi_metadata(self):
+        job = self.job
+        job["settings"].update(
+            layer_height="0.1", initial_layer_print_height="0.1",
+            sparse_infill_density="100%", skin_infill_density="100%",
+            skeleton_infill_density="100%", sparse_infill_pattern="concentric",
+            wall_loops="3", wall_sequence="inner-outer-inner wall")
+        project = {
+            "layer_height": "0.2", "different_settings_to_system": ["", "", ""],
+            "machine_start_gcode": "; LAYER_HEIGHT: 0.2\nG1 Z0.6",
+        }
+        plate = {"bbox_objects": [{"name": "block", "layer_height": 0.2}]}
+        path = self.root / "project.3mf"
+        with ZipFile(path, "w") as archive:
+            archive.writestr("Metadata/project_settings.config", json.dumps(project))
+            archive.writestr("Metadata/plate_1.json", json.dumps(plate))
+        qidi.finalize_settings(path, job)
+        with ZipFile(path) as archive:
+            saved = json.loads(archive.read("Metadata/project_settings.config"))
+            saved_plate = json.loads(archive.read("Metadata/plate_1.json"))
+        self.assertEqual(saved["layer_height"], "0.1")
+        self.assertEqual(saved["initial_layer_print_height"], "0.1")
+        self.assertEqual(saved["skin_infill_density"], "100%")
+        self.assertEqual(saved["skeleton_infill_density"], "100%")
+        self.assertEqual(set(saved["different_settings_to_system"][0].split(";")),
+                         set(job["settings"]))
+        self.assertEqual(saved_plate["bbox_objects"][0]["layer_height"], 0.1)
+        self.assertIn("; LAYER_HEIGHT: 0.1", saved["machine_start_gcode"])
+
     def test_verify_rejects_moved_object(self):
         plates = prepare([self.path], self.job)
         job = self.job

@@ -88,8 +88,9 @@ including their inherited settings. On macOS look under
    does not guarantee minimum print time, filament use or plate count.
 4. Centre each plate and check transformed bounds, height and spacing. Run the
    local slicer in by-layer mode with its auto-orient and arrange disabled.
-   Check the saved profile IDs and requested settings, embedded plate G-code,
-   object counts and reported positions and sizes (0.01 mm tolerance).
+   Finalize QIDI's override metadata and per-object layer heights, then check
+   the saved profile IDs, requested settings, override list, embedded plate
+   G-code, object counts and reported positions and sizes (0.01 mm tolerance).
    If a check fails, inspect the run directory before using any partial output.
 
 Review the first layers, bridges, supports and slicer warnings before choosing
