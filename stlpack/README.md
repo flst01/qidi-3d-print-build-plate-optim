@@ -68,15 +68,17 @@ including their inherited settings. On macOS look under
 - `up` maps filenames including extension to the source axis that should
   point **up**. For example, `{"*":"auto","gear.stl":"z","case.stl":"-y"}`
   keeps the gear upright and rotates the case so its original negative Y
-  points up. Choices are `auto`, `x`, `-x`, `y`, `-y`, `z`, `-z`.
+  points up. Choices are `auto`, `axes`, `x`, `-x`, `y`, `-y`, `z`, `-z`.
   The wildcard is the default for unlisted parts.
 
 ## How it chooses a layout
 
 1. Read binary or ASCII STL in millimetres. Each file becomes one object.
    Supply closed, consistently wound meshes. There is no scaling or repair.
-2. Score the six axis directions and up to 16 substantial planar face
-   directions, including tilted faces. Favour broad bed contact, a projected
+2. With `up="auto"`, score the six axis directions and up to 16 substantial
+   planar face directions, including tilted faces. With `up="axes"`, first
+   rank only the axis directions; if none has a flat bed-contact facet, use
+   the same oblique fallback as `auto`. Favour broad bed contact, a projected
    centre of mass inside the contact hull, fewer downward faces steeper
    than 45° from vertical and a lower build. Use the best fitting candidate.
    This assumes uniform density and treats bridges as overhangs. The score

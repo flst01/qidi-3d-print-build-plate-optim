@@ -41,17 +41,18 @@ def frame(up):
 
 
 def faces(mesh, mode):
-    if mode != "auto":
-        if mode not in AXES:
-            raise ValueError(f"Unknown up axis {mode}, choose auto or {list(AXES)}")
+    if mode not in {"auto", "axes"} and mode not in AXES:
+        raise ValueError(f"Unknown up axis {mode}, choose auto, axes or {list(AXES)}")
+    if mode in AXES:
         return [(0, AXES[mode])]
     a, b, c = mesh.transpose(1, 0, 2)
     normals = np.cross(b - a, c - a)
     area = np.linalg.norm(normals, axis=1)
     if area.sum() < EPS:
         raise ValueError("No nondegenerate triangles")
-    # Correct globally reversed winding. Group coplanar facets by direction,
-    # including oblique faces for STLs saved at arbitrary assembly angles.
+    # Correct globally reversed winding. Auto also groups oblique facets for
+    # STLs saved at arbitrary assembly angles; axes first considers only the
+    # six axes and falls back to auto if none has a flat bed contact.
     volumes = (a * normals).sum(axis=1)
     if abs(volumes.sum()) < EPS:
         raise ValueError("STL has no enclosed volume")
@@ -63,14 +64,16 @@ def faces(mesh, mode):
     _, ids = np.unique(directions.round(4), axis=0, return_inverse=True)
     weights = np.bincount(ids.ravel(), weights=area)
     candidates = list(AXES.values())
-    for i in weights.argsort()[::-1][:16]:
-        if weights[i] < area.sum() * .002:
-            break
-        normal = normals[ids.ravel() == i].sum(axis=0)
-        if np.linalg.norm(normal) > EPS:
-            candidates.append(tuple(-normal / np.linalg.norm(normal)))
+    if mode == "auto":
+        for i in weights.argsort()[::-1][:16]:
+            if weights[i] < area.sum() * .002:
+                break
+            normal = normals[ids.ravel() == i].sum(axis=0)
+            if np.linalg.norm(normal) > EPS:
+                candidates.append(tuple(-normal / np.linalg.norm(normal)))
 
     ranked = []
+    axis_contact = False
     for up in dict.fromkeys(candidates):
         z = mesh @ up
         z -= z.min()
@@ -80,18 +83,30 @@ def faces(mesh, mode):
         bottom = z.max(axis=1) < .01
         down = -normals @ up
         contact = np.abs(down[bottom]).sum()
-        if contact < EPS:
+        if contact >= EPS:
+            axis_contact = True
+        if contact < EPS and mode != "axes":
             continue
         # A part whose centre of mass falls outside the first layer's
         # convex hull needs help to stay upright. Assume uniform density.
+        # Axis mode deliberately retains candidates without an exact flat
+        # contact facet; supports can make those orientations printable.
         xy = frame(up)[:2].T
-        support = MultiPoint(mesh[bottom].reshape(-1, 3) @ xy).convex_hull
-        unstable = not support.covers(Point(center @ xy))
+        bottom_points = mesh[bottom].reshape(-1, 3) @ xy
+        if len(bottom_points) >= 3:
+            support = MultiPoint(bottom_points).convex_hull
+            unstable = not support.covers(Point(center @ xy))
+        else:
+            unstable = True
         # Twice the projected area of steep downward faces above the bed.
         # Bridges count too. Use dimensionless penalties across STL scales.
         overhang = down[(~bottom) & (down > area * .7072)].sum()
         score = unstable + (overhang - .15 * contact) / area.sum() + .025 * height / diagonal
         ranked.append((round(score, 6), round(height, 4), up))
+    if mode == "axes" and not axis_contact:
+        # No axis-aligned flat face: use the full oblique heuristic rather
+        # than forcing an unsupported axis orientation with supports alone.
+        return faces(mesh, "auto")
     return [(s, up) for s, h, up in sorted(ranked, key=lambda x: x[:2])]
 
 

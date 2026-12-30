@@ -8,7 +8,7 @@ from zipfile import ZipFile
 import numpy as np
 
 from pack import inputs, prepare
-from packing import orient, read_stl, yaw_matrix
+from packing import AXES, faces, orient, read_stl, yaw_matrix
 import qidi
 
 
@@ -54,6 +54,17 @@ class Packing(unittest.TestCase):
         np.testing.assert_allclose(p.options[0][:2], [30, 20], atol=.001)
         self.job["up"]["block.STL"] = "x"
         self.assertAlmostEqual(prepare([self.path], self.job)[0][0].part.height, 30)
+
+    def test_axis_mode_uses_only_axes(self):
+        candidates = faces(self.mesh, "axes")
+        self.assertTrue(candidates)
+        self.assertTrue(all(up in AXES.values() for _, up in candidates))
+
+    def test_axis_mode_falls_back_to_oblique_without_contact(self):
+        tilted = self.mesh @ yaw_matrix(23)[:, [2, 1, 0]] @ yaw_matrix(31) + [50, -20, 100]
+        part = orient("tilted", tilted, "axes", (31, 21, 5))
+        self.assertTrue(all(not np.allclose(part.up, axis) for axis in AXES.values()))
+        self.assertAlmostEqual(part.height, 4)
 
     def test_low_support_face(self):
         # Wide flange must face down even if imported upside down.
